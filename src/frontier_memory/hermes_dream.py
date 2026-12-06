@@ -44,7 +44,7 @@ def skill_snapshot(root: Path) -> dict[str, str]:
     return result
 
 
-def export_skills(root: Path, destination: Path, before: dict[str, str]) -> list[str]:
+def export_skills(root: Path, destination: Path, before: dict[str, str], routing: bool = False) -> list[str]:
     after = skill_snapshot(root)
     changed = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
     skills = []
@@ -71,7 +71,13 @@ def export_skills(root: Path, destination: Path, before: dict[str, str]) -> list
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(root / relative, target)
             files.append(target.relative_to(destination).as_posix())
-    (destination / "MEMORY.md").write_text(routing_index(root, skills), encoding="utf-8")
+    if routing:
+        index = routing_index(root, skills)
+    else:
+        index = "# Learned Hermes skills\n\n" + "".join(
+            f"- [{skill.as_posix()}](skills/{skill.as_posix()}/SKILL.md)\n" for skill in skills
+        )
+    (destination / "MEMORY.md").write_text(index, encoding="utf-8")
     return ["MEMORY.md", *files]
 
 
@@ -168,6 +174,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--reasoning-effort", default="high")
     parser.add_argument("--logs", type=Path, default=Path("/logs/agent"))
     parser.add_argument("--output", type=Path, default=Path("/memory"))
+    parser.add_argument("--memory-routing", action="store_true",
+                        default=os.environ.get("FM_HERMES_MEMORY_ROUTING") == "1",
+                        help="write MEMORY.md as routing entries that tell the task agent when to load each skill")
     parser.add_argument("--deadline-sec", type=float, default=float(os.environ.get("FM_HERMES_DEADLINE_SEC") or 0),
                         help="interrupt /learn after this many seconds and export the skills written so far (0: off)")
     args = parser.parse_args(argv)
@@ -236,7 +245,7 @@ def main(argv: list[str] | None = None) -> int:
             meta["partial"] = True
         elif result.get("completed") is not True or result.get("failed") or result.get("error"):
             raise RuntimeError(f"Hermes /learn did not complete: {result.get('error') or 'incomplete turn'}")
-        meta["memory_files"] = export_skills(home / "skills", args.output, before)
+        meta["memory_files"] = export_skills(home / "skills", args.output, before, routing=args.memory_routing)
         meta["ok"] = True
     except Exception as exc:
         meta["error"] = f"{type(exc).__name__}: {exc}"
