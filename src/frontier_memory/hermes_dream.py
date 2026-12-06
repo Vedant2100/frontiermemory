@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import shutil
+import threading
 import time
 from collections import Counter
 from pathlib import Path
@@ -85,7 +86,8 @@ def provider_route(model: str) -> dict[str, str]:
     return {
         "model": model_id, "provider": "anthropic" if provider == "anthropic" else "openai-api",
         "api_mode": "anthropic_messages" if provider == "anthropic" else "codex_responses",
-        "base_url": "https://api.anthropic.com" if provider == "anthropic" else "https://api.openai.com/v1",
+        "base_url": os.environ.get("FM_HERMES_BASE_URL")
+        or ("https://api.anthropic.com" if provider == "anthropic" else "https://api.openai.com/v1"),
         "api_key": os.environ[key],
     }
 
@@ -131,6 +133,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--reasoning-effort", default="high")
     parser.add_argument("--logs", type=Path, default=Path("/logs/agent"))
     parser.add_argument("--output", type=Path, default=Path("/memory"))
+    parser.add_argument("--deadline-sec", type=float, default=float(os.environ.get("FM_HERMES_DEADLINE_SEC") or 0),
+                        help="interrupt /learn after this many seconds and export the skills written so far (0: off)")
     args = parser.parse_args(argv)
     args.logs.mkdir(parents=True, exist_ok=True)
     home = args.logs / "hermes-home"
@@ -145,6 +149,18 @@ def main(argv: list[str] | None = None) -> int:
     meta: dict[str, Any] = {"backend": "hermes-learn", "hermes_ref": HERMES_REF, "model": args.model,
                            "reasoning_effort": args.reasoning_effort, "request": LEARN_REQUEST, "ok": False}
     agent = None
+    result_path = args.logs / "hermes-result.json"
+    result_path.write_text(json.dumps({**meta, "error": "running"}, indent=2))
+    rounds_path = args.logs / "rounds.jsonl"
+
+    def log_round(api_call_count: int, prev_round: Any) -> None:
+        if prev_round:
+            with rounds_path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps({"t": time.time(), "api_call": api_call_count, "round": prev_round},
+                                        ensure_ascii=False, default=str) + "\n")
+
+    timer = None
+    timed_out = threading.Event()
     try:
         from agent.learn_prompt import build_learn_prompt
         from gateway.session_context import declare_stateless_channel
@@ -156,14 +172,24 @@ def main(argv: list[str] | None = None) -> int:
         prompt = build_learn_prompt(LEARN_REQUEST)
         (args.logs / "learn-prompt.md").write_text(prompt, encoding="utf-8")
         agent = AIAgent(**route, reasoning_config=parse_reasoning_effort(args.reasoning_effort),
-                       disabled_toolsets=DISABLED_TOOLSETS, save_trajectories=True, quiet_mode=True)
+                       disabled_toolsets=DISABLED_TOOLSETS, save_trajectories=True, quiet_mode=True,
+                       step_callback=log_round)
         available = {tool["function"]["name"] for tool in agent.tools}
         if "skill_manage" not in available:
             raise RuntimeError("native skill_manage is unavailable; refusing a report-only /learn")
         if available & {"web_search", "web_extract", "browser_navigate"}:
             raise RuntimeError("Hermes exposed web tools despite the benchmark network restrictions")
         before = skill_snapshot(home / "skills")
+        if args.deadline_sec > 0:
+            def stop() -> None:
+                timed_out.set()
+                agent.interrupt("generation time limit reached", hard_cancel=True, tool_reason="deadline")
+            timer = threading.Timer(max(0.0, args.deadline_sec - (time.monotonic() - started)), stop)
+            timer.daemon = True
+            timer.start()
         result = agent.run_conversation(user_message=prompt, task_id="frontier-memory-learn")
+        if timer:
+            timer.cancel()
         (args.logs / "learn.json").write_text(json.dumps(result, default=str, indent=2))
         messages = result.get("messages") or []
         if messages:
@@ -171,16 +197,20 @@ def main(argv: list[str] | None = None) -> int:
                 trajectory(messages, args.model, str(getattr(agent, "session_id", "hermes-learn"))), indent=2))
         meta["tool_call_counts"] = dict(Counter(call["function"]["name"] for message in messages
             for call in message.get("tool_calls") or []))
-        if result.get("completed") is not True or result.get("failed") or result.get("error"):
+        if timed_out.is_set():
+            meta["partial"] = True
+        elif result.get("completed") is not True or result.get("failed") or result.get("error"):
             raise RuntimeError(f"Hermes /learn did not complete: {result.get('error') or 'incomplete turn'}")
         meta["memory_files"] = export_skills(home / "skills", args.output, before)
         meta["ok"] = True
     except Exception as exc:
         meta["error"] = f"{type(exc).__name__}: {exc}"
     finally:
+        if timer:
+            timer.cancel()
         meta["usage"] = {name: getattr(agent, name, None) for name in USAGE_FIELDS} if agent else {}
         meta["elapsed_sec"] = round(time.monotonic() - started, 2)
-        (args.logs / "hermes-result.json").write_text(json.dumps(meta, default=str, indent=2))
+        result_path.write_text(json.dumps(meta, default=str, indent=2))
     return 0 if meta["ok"] else 1
 
 
