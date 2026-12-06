@@ -71,11 +71,46 @@ def export_skills(root: Path, destination: Path, before: dict[str, str]) -> list
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(root / relative, target)
             files.append(target.relative_to(destination).as_posix())
-    index = "# Learned Hermes skills\n\n" + "".join(
-        f"- [{skill.as_posix()}](skills/{skill.as_posix()}/SKILL.md)\n" for skill in skills
-    )
-    (destination / "MEMORY.md").write_text(index, encoding="utf-8")
+    (destination / "MEMORY.md").write_text(routing_index(root, skills), encoding="utf-8")
     return ["MEMORY.md", *files]
+
+
+MEMORY_CHAR_LIMIT = 2200
+
+
+def skill_frontmatter(text: str) -> dict[str, str]:
+    lines = text.split("\n")
+    fields: dict[str, str] = {}
+    if lines and lines[0].strip() == "---":
+        for line in lines[1:]:
+            if line.strip() == "---":
+                break
+            key, sep, value = line.partition(":")
+            if sep and not line.startswith((" ", "\t")):
+                fields[key.strip()] = value.strip().strip("\"'")
+    return fields
+
+
+def routing_index(root: Path, skills: list[Path]) -> str:
+    """MEMORY.md for the task agent: Hermes loads it into every system prompt, so each entry names a learned skill,
+    says when it applies in the writer's own words, and how to open it. Entries are separated by Hermes's memory
+    delimiter and the whole index is kept within the default memory budget by shortening descriptions."""
+    rows = []
+    for skill in skills:
+        meta = skill_frontmatter((root / skill / "SKILL.md").read_text(encoding="utf-8"))
+        name = meta.get("name") or skill.name
+        rows.append((name, skill.as_posix(), " ".join(meta.get("description", "").split())))
+    budget = max(80, (MEMORY_CHAR_LIMIT - 120 * len(rows)) // max(1, len(rows)))
+    entries = []
+    for name, path, description in rows:
+        if len(description) > budget:
+            description = description[: budget - 3].rstrip() + "..."
+        description = (description or "no description").rstrip()
+        if not description.endswith((".", "!", "?")):
+            description += "."
+        entries.append(f"Learned skill `{name}` (skills/{path}/SKILL.md): {description} "
+                       f"Before starting a matching task, load it with skill_view(\"{name}\").")
+    return "\n§\n".join(entries) + "\n"
 
 
 def provider_route(model: str) -> dict[str, str]:

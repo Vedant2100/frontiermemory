@@ -76,3 +76,18 @@ def test_base_url_override(monkeypatch):
     assert hermes_dream.provider_route("openai/m")["base_url"] == "https://api.openai.com/v1"
     monkeypatch.setenv("FM_HERMES_BASE_URL", "http://127.0.0.1:11434/v1")
     assert hermes_dream.provider_route("openai/m")["base_url"] == "http://127.0.0.1:11434/v1"
+
+
+def test_memory_index_routes_to_skills_within_budget(tmp_path):
+    root = tmp_path / "skills"
+    names = []
+    for i in range(12):
+        folder = root / f"group/s{i}"
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(f"---\nname: s{i}\ndescription: \"{'when the task asks for X ' * 20}\"\n---\nbody\n")
+        names.append(Path(f"group/s{i}"))
+    index = hermes_dream.routing_index(root, names)
+    entries = index.strip().split("\n§\n")
+    assert len(entries) == 12
+    assert all(f'skill_view("s{i}")' in entries[i] for i in range(12))
+    assert len(index) <= hermes_dream.MEMORY_CHAR_LIMIT + 200
