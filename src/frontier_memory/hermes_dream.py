@@ -100,23 +100,44 @@ def skill_frontmatter(text: str) -> dict[str, str]:
 def routing_index(root: Path, skills: list[Path]) -> str:
     """MEMORY.md for the task agent: Hermes loads it into every system prompt, so each entry names a learned skill,
     says when it applies in the writer's own words, and how to open it. Entries are separated by Hermes's memory
-    delimiter and the whole index is kept within the default memory budget by shortening descriptions."""
+    delimiter. The whole index always fits MEMORY_CHAR_LIMIT: descriptions are shortened first, then entries switch
+    to a compact form, then to names only, and as a last resort the tail is replaced by a pointer to skills_list."""
     rows = []
     for skill in skills:
         meta = skill_frontmatter((root / skill / "SKILL.md").read_text(encoding="utf-8"))
         name = meta.get("name") or skill.name
         rows.append((name, skill.as_posix(), " ".join(meta.get("description", "").split())))
-    budget = max(80, (MEMORY_CHAR_LIMIT - 120 * len(rows)) // max(1, len(rows)))
-    entries = []
-    for name, path, description in rows:
-        if len(description) > budget:
-            description = description[: budget - 3].rstrip() + "..."
+
+    def shorten(description: str, limit: int) -> str:
+        if len(description) > limit:
+            description = description[: max(0, limit - 3)].rstrip() + "..."
         description = (description or "no description").rstrip()
-        if not description.endswith((".", "!", "?")):
-            description += "."
-        entries.append(f"Learned skill `{name}` (skills/{path}/SKILL.md): {description} "
-                       f"Before starting a matching task, load it with skill_view(\"{name}\").")
-    return "\n§\n".join(entries) + "\n"
+        return description if description.endswith((".", "!", "?")) else description + "."
+
+    def full(name: str, path: str, description: str, limit: int) -> str:
+        return (f"Learned skill `{name}` (skills/{path}/SKILL.md): {shorten(description, limit)} "
+                f"Before starting a matching task, load it with skill_view(\"{name}\").")
+
+    def compact(name: str, path: str, description: str, limit: int) -> str:
+        return f"skill_view(\"{name}\") before a task like: {shorten(description, limit)}"
+
+    def render(form, limit: int) -> str:
+        return "\n§\n".join(form(*row, limit) for row in rows) + "\n"
+
+    longest = max((len(row[2]) for row in rows), default=0)
+    for form in (full, compact):
+        for limit in range(longest, 19, -5):
+            text = render(form, limit)
+            if len(text) <= MEMORY_CHAR_LIMIT:
+                return text
+    names = [f"skill_view(\"{row[0]}\")" for row in rows]
+    for keep in range(len(names), -1, -1):
+        rest = len(names) - keep
+        parts = names[:keep] + ([f"{rest} more learned skills: see skills_list"] if rest else [])
+        text = "Learned skills to load before a matching task:\n§\n" + "\n§\n".join(parts) + "\n"
+        if len(text) <= MEMORY_CHAR_LIMIT:
+            return text
+    return ""
 
 
 def provider_route(model: str) -> dict[str, str]:

@@ -90,4 +90,18 @@ def test_memory_index_routes_to_skills_within_budget(tmp_path):
     entries = index.strip().split("\n§\n")
     assert len(entries) == 12
     assert all(f'skill_view("s{i}")' in entries[i] for i in range(12))
-    assert len(index) <= hermes_dream.MEMORY_CHAR_LIMIT + 200
+    assert len(index) <= hermes_dream.MEMORY_CHAR_LIMIT
+
+
+@pytest.mark.parametrize("count", [1, 9, 16, 21, 60, 400])
+def test_memory_index_never_exceeds_budget(tmp_path, count):
+    root = tmp_path / "skills"
+    names = []
+    for i in range(count):
+        folder = root / f"group/skill-number-{i}"
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(f"---\nname: skill-number-{i}\ndescription: \"{'Calendar MCP tasks: events, ACLs. ' * 6}\"\n---\nbody\n")
+        names.append(Path(f"group/skill-number-{i}"))
+    index = hermes_dream.routing_index(root, names)
+    assert 0 < len(index) <= hermes_dream.MEMORY_CHAR_LIMIT
+    assert 'skill_view("skill-number-0")' in index
