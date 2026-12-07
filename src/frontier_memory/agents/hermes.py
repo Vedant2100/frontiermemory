@@ -78,6 +78,7 @@ async def install_runtime(agent, environment, *, task_agent: bool = False) -> No
 
 class HermesOptions(InstalledAgentOptions):
     reasoning_effort: str = "high"
+    coverage: bool = False
 
 
 class HermesLearn(BaseInstalledAgent):
@@ -103,6 +104,8 @@ class HermesLearn(BaseInstalledAgent):
         # Hermes intentionally refuses wheel installs; keep its pinned editable checkout.
         await install_runtime(self, environment)
         await environment.upload_file(Path(hermes_dream.__file__), f"{REMOTE}/driver.py")
+        await environment.upload_file(Path(hermes_dream.__file__).with_name("hermes_corpus.py"),
+                                      f"{REMOTE}/hermes_corpus.py")
 
     async def run(self, instruction: str, environment, context: AgentContext) -> None:
         provider = self.model_name.partition("/")[0]
@@ -112,7 +115,8 @@ class HermesLearn(BaseInstalledAgent):
             raise ValueError(f"{key_name} is required for Hermes dreaming")
         logs = str(self.environment_logs_dir)
         command = shlex.join([f"{REMOTE}/venv/bin/python", f"{REMOTE}/driver.py",
-            "--model", self.model_name, "--reasoning-effort", self.options.reasoning_effort, "--logs", logs])
+            "--model", self.model_name, "--reasoning-effort", self.options.reasoning_effort, "--logs", logs,
+            *(["--coverage"] if self.options.coverage else [])])
         failed = False
         try:
             await self.exec_as_agent(environment, command=command, cwd="/workspace", env={key_name: key})
